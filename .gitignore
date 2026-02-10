@@ -1,0 +1,15 @@
+# Node.js
+node_modules/
+dist/
+.env
+
+# .NET
+bin/
+obj/
+*.user
+*.lock.json
+.vscode/
+.idea/
+*.suo
+*.user
+*.pdb
