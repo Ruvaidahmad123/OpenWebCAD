@@ -52,6 +52,7 @@ namespace OpenWebCAD.Backend.Services
                 if (odaExists)
                 {
                     // ODA requires Input Folder -> Output Folder
+                    // Create a unique temp folder for this conversion to avoid conflicts
                     string tempInputFolder = Path.Combine(Path.GetTempPath(), "OpenWebCAD_In_" + Guid.NewGuid());
                     Directory.CreateDirectory(tempInputFolder);
                     
@@ -61,6 +62,9 @@ namespace OpenWebCAD.Backend.Services
                         string tempInputFile = Path.Combine(tempInputFolder, Path.GetFileName(inputPath));
                         File.Copy(inputPath, tempInputFile);
                         
+                        _logger.LogInformation($"Starting ODA conversion: {odaPath}");
+                        _logger.LogInformation($"Input: {tempInputFolder}, Output: {outputDir}");
+
                         var startInfo = new ProcessStartInfo
                         {
                             FileName = odaPath,
@@ -73,18 +77,63 @@ namespace OpenWebCAD.Backend.Services
                             CreateNoWindow = true
                         };
                         
-                        using var process = Process.Start(startInfo);
-                        if (process != null)
+                        using var process = new Process { StartInfo = startInfo };
+                        
+                        var outputTask = new TaskCompletionSource<string>();
+                        var errorTask = new TaskCompletionSource<string>();
+
+                        process.OutputDataReceived += (s, e) => { if (e.Data != null) _logger.LogInformation($"ODA Out: {e.Data}"); };
+                        process.ErrorDataReceived += (s, e) => { if (e.Data != null) _logger.LogError($"ODA Err: {e.Data}"); };
+
+                        if (!process.Start())
                         {
-                             await process.WaitForExitAsync();
-                             string stdout = await process.StandardOutput.ReadToEndAsync();
-                             _logger.LogInformation($"ODA Output: {stdout}");
+                            throw new Exception("Failed to start ODA Converter process.");
+                        }
+
+                        process.BeginOutputReadLine();
+                        process.BeginErrorReadLine();
+
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30)); // 30s timeout
+                        try 
+                        {
+                            await process.WaitForExitAsync(cts.Token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            process.Kill();
+                            throw new TimeoutException("ODA Conversion timed out after 30 seconds.");
+                        }
+
+                        _logger.LogInformation($"ODA Process exited with code: {process.ExitCode}");
+
+                        if (process.ExitCode != 0)
+                        {
+                             throw new Exception($"ODA Converter failed with exit code {process.ExitCode}");
+                        }
+
+                        if (!File.Exists(outputPath))
+                        {
+                             // Sometimes ODA might output with a different case or name? 
+                             // Or if it failed silently.
+                             // Let's check if *any* file was created in outputDir matching the pattern
+                             var possibleFiles = Directory.GetFiles(outputDir, Path.GetFileNameWithoutExtension(inputPath) + ".*");
+                             if (possibleFiles.Length > 0)
+                             {
+                                 outputFileName = Path.GetFileName(possibleFiles[0]);
+                                 _logger.LogInformation($"Found output file with different name/case: {outputFileName}");
+                             }
+                             else
+                             {
+                                 throw new FileNotFoundException($"Converted file not found at expected path: {outputPath}");
+                             }
                         }
                     }
                     finally
                     {
                         if (Directory.Exists(tempInputFolder))
-                            Directory.Delete(tempInputFolder, true);
+                        {
+                            try { Directory.Delete(tempInputFolder, true); } catch { /* Ignore cleanup errors */ }
+                        }
                     }
                 }
                 else 
